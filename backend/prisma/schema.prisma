@@ -1,0 +1,703 @@
+// Prisma Schema - 物业管理SaaS系统数据库设计
+
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "mysql"
+  url      = env("DATABASE_URL")
+}
+
+// ==================== SaaS租户管理 ====================
+
+// 租户表（商家/物业公司）
+model Tenant {
+  id                String   @id @default(uuid())
+  name              String   @db.VarChar(100)  // 租户名称
+  code              String   @unique @db.VarChar(50)  // 租户代码
+  contactPerson     String   @db.VarChar(50)  // 联系人
+  contactPhone      String   @db.VarChar(20)  // 联系电话
+  contactEmail      String?  @db.VarChar(100)
+
+  // 订阅信息
+  subscriptionPlan  SubscriptionPlan  @default(BASIC)  // 订阅套餐
+  subscriptionStatus SubscriptionStatus @default(ACTIVE)  // 订阅状态
+  subscriptionStart DateTime  // 订阅开始时间
+  subscriptionEnd   DateTime  // 订阅结束时间
+
+  // 限制配置
+  maxCommunities    Int      @default(1)  // 最大小区数
+  maxHouseholds     Int      @default(500)  // 最大户数
+  maxUsers          Int      @default(10)  // 最大用户数
+
+  // 状态
+  status            TenantStatus @default(ACTIVE)  // 租户状态
+  expiredAt         DateTime?  // 过期时间
+  suspendedAt       DateTime?  // 停用时间
+  suspendReason     String?   @db.Text  // 停用原因
+
+  logo              String?   @db.VarChar(500)
+  description       String?   @db.Text
+  settings          Json?     // 租户配置（JSON格式）
+
+  createdAt         DateTime  @default(now())
+  updatedAt         DateTime  @updatedAt
+
+  // 关联关系
+  users             User[]
+  communities       Community[]
+  subscriptions     Subscription[]
+  invoices          Invoice[]
+
+  @@map("tenants")
+}
+
+// 订阅套餐枚举
+enum SubscriptionPlan {
+  BASIC      // 基础版：299元/月
+  PROFESSIONAL  // 专业版：599元/月
+  ENTERPRISE    // 企业版：1299元/月
+}
+
+// 订阅状态
+enum SubscriptionStatus {
+  ACTIVE     // 正常
+  EXPIRED    // 已过期
+  SUSPENDED  // 已停用
+  CANCELLED  // 已取消
+}
+
+// 租户状态
+enum TenantStatus {
+  ACTIVE     // 正常
+  SUSPENDED  // 已停用（欠费等）
+  EXPIRED    // 已过期
+  DELETED    // 已删除
+}
+
+// 订阅记录表
+model Subscription {
+  id            String   @id @default(uuid())
+  tenantId      String
+  tenant        Tenant   @relation(fields: [tenantId], references: [id])
+
+  plan          SubscriptionPlan
+  amount        Decimal  @db.Decimal(10, 2)  // 金额
+  startDate     DateTime
+  endDate       DateTime
+
+  status        SubscriptionStatus @default(ACTIVE)
+  autoRenew     Boolean  @default(true)  // 自动续费
+
+  createdAt     DateTime @default(now())
+  updatedAt     DateTime @updatedAt
+
+  @@index([tenantId])
+  @@map("subscriptions")
+}
+
+// 发票/账单表（平台向商家收费）
+model Invoice {
+  id            String   @id @default(uuid())
+  tenantId      String
+  tenant        Tenant   @relation(fields: [tenantId], references: [id])
+
+  invoiceNo     String   @unique @db.VarChar(50)  // 发票号
+  amount        Decimal  @db.Decimal(10, 2)
+  period        String   @db.VarChar(50)  // 账期：2024-01
+  dueDate       DateTime  // 到期日期
+
+  status        InvoiceStatus @default(UNPAID)
+  paidAt        DateTime?
+  paymentMethod String?  @db.VarChar(50)
+
+  description   String?  @db.Text
+
+  createdAt     DateTime @default(now())
+  updatedAt     DateTime @updatedAt
+
+  @@index([tenantId])
+  @@index([status])
+  @@map("invoices")
+}
+
+enum InvoiceStatus {
+  UNPAID      // 未支付
+  PAID        // 已支付
+  OVERDUE     // 已逾期
+  CANCELLED   // 已取消
+}
+
+// ==================== 用户认证与权限 ====================
+
+// 用户表
+model User {
+  id            String   @id @default(uuid())
+  tenantId      String
+  tenant        Tenant   @relation(fields: [tenantId], references: [id])
+
+  username      String   @db.VarChar(50)
+  password      String   @db.VarChar(255)  // bcrypt加密
+  realName      String   @db.VarChar(50)
+  phone         String   @db.VarChar(20)
+  email         String?  @db.VarChar(100)
+  avatar        String?  @db.VarChar(500)
+
+  role          UserRole @default(STAFF)
+  status        UserStatus @default(ACTIVE)
+
+  lastLoginAt   DateTime?
+  lastLoginIp   String?  @db.VarChar(50)
+
+  createdAt     DateTime @default(now())
+  updatedAt     DateTime @updatedAt
+
+  // 关联关系
+  createdRepairs  Repair[] @relation("CreatedBy")
+  assignedRepairs Repair[] @relation("AssignedTo")
+  workOrderLogs   WorkOrderLog[]
+  meterReadings   MeterReading[]
+
+  @@unique([tenantId, username])
+  @@index([tenantId])
+  @@map("users")
+}
+
+enum UserRole {
+  SUPER_ADMIN  // 平台超级管理员
+  ADMIN        // 租户管理员
+  MANAGER      // 经理
+  STAFF        // 员工
+  MAINTENANCE  // 维修人员
+}
+
+enum UserStatus {
+  ACTIVE
+  INACTIVE
+  SUSPENDED
+}
+
+// ==================== 小区与住户 ====================
+
+// 小区表
+model Community {
+  id            String   @id @default(uuid())
+  tenantId      String
+  tenant        Tenant   @relation(fields: [tenantId], references: [id])
+
+  name          String   @db.VarChar(100)
+  code          String   @db.VarChar(50)
+  address       String   @db.VarChar(255)
+
+  totalBuildings Int     @default(0)  // 楼栋数
+  totalUnits    Int     @default(0)  // 单元数
+  totalHouseholds Int   @default(0)  // 户数
+
+  propertyFee   Decimal  @db.Decimal(10, 2)  // 物业费（元/平米/月）
+
+  status        Status   @default(ACTIVE)
+
+  createdAt     DateTime @default(now())
+  updatedAt     DateTime @updatedAt
+
+  // 关联关系
+  buildings     Building[]
+  households    Household[]
+  repairs       Repair[]
+
+  @@unique([tenantId, code])
+  @@index([tenantId])
+  @@map("communities")
+}
+
+// 楼栋表
+model Building {
+  id            String   @id @default(uuid())
+  tenantId      String
+  communityId   String
+  community     Community @relation(fields: [communityId], references: [id])
+
+  name          String   @db.VarChar(50)  // 1号楼
+  code          String   @db.VarChar(50)
+
+  totalFloors   Int      // 总楼层
+  totalUnits    Int      // 总单元数
+
+  createdAt     DateTime @default(now())
+  updatedAt     DateTime @updatedAt
+
+  // 关联关系
+  units         Unit[]
+
+  @@unique([communityId, code])
+  @@index([communityId])
+  @@map("buildings")
+}
+
+// 单元表
+model Unit {
+  id            String   @id @default(uuid())
+  tenantId      String
+  buildingId    String
+  building      Building @relation(fields: [buildingId], references: [id])
+
+  name          String   @db.VarChar(50)  // 1单元
+  code          String   @db.VarChar(50)
+
+  createdAt     DateTime @default(now())
+  updatedAt     DateTime @updatedAt
+
+  // 关联关系
+  households    Household[]
+
+  @@unique([buildingId, code])
+  @@index([buildingId])
+  @@map("units")
+}
+
+// 住户表
+model Household {
+  id            String   @id @default(uuid())
+  tenantId      String
+  communityId   String
+  community     Community @relation(fields: [communityId], references: [id])
+  unitId        String?
+  unit          Unit?    @relation(fields: [unitId], references: [id])
+
+  roomNumber    String   @db.VarChar(50)  // 房号：101, 1-101
+  ownerName     String   @db.VarChar(50)  // 业主姓名
+  ownerPhone    String   @db.VarChar(20)  // 业主电话
+  ownerIdCard   String?  @db.VarChar(18)  // 身份证号
+
+  area          Decimal  @db.Decimal(10, 2)  // 面积（平米）
+  residents     Int      @default(1)  // 居住人数
+
+  // 微信绑定
+  wechatOpenId  String?  @unique @db.VarChar(100)
+  wechatUnionId String?  @db.VarChar(100)
+
+  status        Status   @default(ACTIVE)
+
+  moveInDate    DateTime?  // 入住日期
+
+  createdAt     DateTime @default(now())
+  updatedAt     DateTime @updatedAt
+
+  // 关联关系
+  repairs       Repair[]
+  bills         Bill[]
+  payments      Payment[]
+  meters        Meter[]
+
+  @@unique([tenantId, communityId, roomNumber])
+  @@index([tenantId])
+  @@index([communityId])
+  @@index([ownerPhone])
+  @@map("households")
+}
+
+enum Status {
+  ACTIVE
+  INACTIVE
+}
+
+// ==================== 报修模块 ====================
+
+// 报修工单表
+model Repair {
+  id            String   @id @default(uuid())
+  tenantId      String
+  communityId   String
+  community     Community @relation(fields: [communityId], references: [id])
+  householdId   String
+  household     Household @relation(fields: [householdId], references: [id])
+
+  repairNo      String   @unique @db.VarChar(50)  // 报修单号
+
+  category      RepairCategory  // 报修类型
+  title         String   @db.VarChar(200)
+  description   String   @db.Text
+  location      String   @db.VarChar(255)  // 报修位置
+
+  images        Json?    // 图片数组
+  contactName   String   @db.VarChar(50)
+  contactPhone  String   @db.VarChar(20)
+
+  priority      Priority @default(NORMAL)
+  status        RepairStatus @default(PENDING)
+
+  createdById   String?
+  createdBy     User?    @relation("CreatedBy", fields: [createdById], references: [id])
+  assignedToId  String?
+  assignedTo    User?    @relation("AssignedTo", fields: [assignedToId], references: [id])
+
+  appointmentTime DateTime?  // 预约时间
+
+  acceptedAt    DateTime?  // 接单时间
+  startedAt     DateTime?  // 开始处理时间
+  completedAt   DateTime?  // 完成时间
+  closedAt      DateTime?  // 关闭时间
+
+  solution      String?  @db.Text  // 解决方案
+  completionImages Json?  // 完工照片
+
+  rating        Int?     // 评分 1-5
+  feedback      String?  @db.Text  // 反馈
+  ratedAt       DateTime?
+
+  cost          Decimal? @db.Decimal(10, 2)  // 维修费用
+
+  createdAt     DateTime @default(now())
+  updatedAt     DateTime @updatedAt
+
+  // 关联关系
+  logs          WorkOrderLog[]
+
+  @@index([tenantId])
+  @@index([communityId])
+  @@index([householdId])
+  @@index([status])
+  @@map("repairs")
+}
+
+enum RepairCategory {
+  WATER        // 水电维修
+  ELECTRICAL   // 电路维修
+  PLUMBING     // 管道维修
+  DOOR_WINDOW  // 门窗维修
+  WALL         // 墙面维修
+  APPLIANCE    // 家电维修
+  PUBLIC_AREA  // 公共区域
+  OTHER        // 其他
+}
+
+enum Priority {
+  LOW
+  NORMAL
+  HIGH
+  URGENT
+}
+
+enum RepairStatus {
+  PENDING      // 待处理
+  ACCEPTED     // 已接单
+  IN_PROGRESS  // 处理中
+  COMPLETED    // 已完成
+  CLOSED       // 已关闭
+  CANCELLED    // 已取消
+  REJECTED     // 已拒绝
+}
+
+// 工单流转日志
+model WorkOrderLog {
+  id            String   @id @default(uuid())
+  tenantId      String
+  repairId      String
+  repair        Repair   @relation(fields: [repairId], references: [id])
+
+  action        WorkOrderAction
+  fromStatus    RepairStatus?
+  toStatus      RepairStatus?
+
+  operatorId    String?
+  operator      User?    @relation(fields: [operatorId], references: [id])
+  operatorName  String   @db.VarChar(50)
+
+  remark        String?  @db.Text
+  images        Json?
+
+  createdAt     DateTime @default(now())
+
+  @@index([repairId])
+  @@map("work_order_logs")
+}
+
+enum WorkOrderAction {
+  CREATE       // 创建
+  ASSIGN       // 派单
+  ACCEPT       // 接单
+  START        // 开始处理
+  COMPLETE     // 完成
+  CLOSE        // 关闭
+  CANCEL       // 取消
+  REJECT       // 拒绝
+  COMMENT      // 评论
+}
+
+// ==================== 抄表模块 ====================
+
+// 仪表表具（水表、电表、燃气表）
+model Meter {
+  id            String   @id @default(uuid())
+  tenantId      String
+  householdId   String
+  household     Household @relation(fields: [householdId], references: [id])
+
+  meterNo       String   @unique @db.VarChar(50)  // 表具编号
+  meterType     MeterType
+
+  brand         String?  @db.VarChar(50)  // 品牌
+  model         String?  @db.VarChar(50)  // 型号
+  installDate   DateTime?  // 安装日期
+
+  initialReading Decimal @db.Decimal(10, 2)  // 初始读数
+  currentReading Decimal @db.Decimal(10, 2)  // 当前读数
+
+  status        MeterStatus @default(ACTIVE)
+
+  createdAt     DateTime @default(now())
+  updatedAt     DateTime @updatedAt
+
+  // 关联关系
+  readings      MeterReading[]
+
+  @@index([tenantId])
+  @@index([householdId])
+  @@map("meters")
+}
+
+enum MeterType {
+  WATER      // 水表
+  ELECTRIC   // 电表
+  GAS        // 燃气表
+}
+
+enum MeterStatus {
+  ACTIVE     // 正常
+  FAULTY     // 故障
+  REPLACED   // 已更换
+}
+
+// 抄表记录
+model MeterReading {
+  id            String   @id @default(uuid())
+  tenantId      String
+  meterId       String
+  meter         Meter    @relation(fields: [meterId], references: [id])
+
+  readingDate   DateTime  // 抄表日期
+  previousReading Decimal @db.Decimal(10, 2)  // 上次读数
+  currentReading  Decimal @db.Decimal(10, 2)  // 本次读数
+  consumption   Decimal  @db.Decimal(10, 2)  // 用量
+
+  unitPrice     Decimal  @db.Decimal(10, 4)  // 单价
+  amount        Decimal  @db.Decimal(10, 2)  // 金额
+
+  readerId      String?
+  reader        User?    @relation(fields: [readerId], references: [id])
+
+  images        Json?    // 抄表照片
+  remark        String?  @db.Text
+
+  createdAt     DateTime @default(now())
+  updatedAt     DateTime @updatedAt
+
+  @@index([tenantId])
+  @@index([meterId])
+  @@index([readingDate])
+  @@map("meter_readings")
+}
+
+// ==================== 账单与缴费 ====================
+
+// 账单表
+model Bill {
+  id            String   @id @default(uuid())
+  tenantId      String
+  householdId   String
+  household     Household @relation(fields: [householdId], references: [id])
+
+  billNo        String   @unique @db.VarChar(50)  // 账单号
+  billType      BillType
+
+  period        String   @db.VarChar(50)  // 账期：2024-01
+  amount        Decimal  @db.Decimal(10, 2)  // 应缴金额
+  paidAmount    Decimal  @db.Decimal(10, 2) @default(0)  // 已缴金额
+  discountAmount Decimal @db.Decimal(10, 2) @default(0)  // 优惠金额
+
+  dueDate       DateTime  // 到期日期
+
+  status        BillStatus @default(UNPAID)
+
+  description   String?  @db.Text
+  items         Json?    // 账单明细（JSON）
+
+  generatedAt   DateTime @default(now())
+  paidAt        DateTime?
+
+  createdAt     DateTime @default(now())
+  updatedAt     DateTime @updatedAt
+
+  // 关联关系
+  payments      Payment[]
+  reminders     PaymentReminder[]
+
+  @@index([tenantId])
+  @@index([householdId])
+  @@index([status])
+  @@index([dueDate])
+  @@map("bills")
+}
+
+enum BillType {
+  PROPERTY_FEE   // 物业费
+  WATER_FEE      // 水费
+  ELECTRIC_FEE   // 电费
+  GAS_FEE        // 燃气费
+  PARKING_FEE    // 停车费
+  OTHER          // 其他
+}
+
+enum BillStatus {
+  UNPAID       // 未缴费
+  PARTIAL      // 部分缴费
+  PAID         // 已缴费
+  OVERDUE      // 已逾期
+  CANCELLED    // 已取消
+}
+
+// 缴费记录表
+model Payment {
+  id            String   @id @default(uuid())
+  tenantId      String
+  householdId   String
+  household     Household @relation(fields: [householdId], references: [id])
+  billId        String?
+  bill          Bill?    @relation(fields: [billId], references: [id])
+
+  paymentNo     String   @unique @db.VarChar(50)  // 缴费单号
+  amount        Decimal  @db.Decimal(10, 2)
+
+  paymentMethod PaymentMethod
+  paymentChannel String? @db.VarChar(50)  // 支付渠道：wechat_jsapi, alipay_web
+
+  // 第三方支付信息
+  thirdPartyNo  String?  @unique @db.VarChar(100)  // 第三方交易号
+  thirdPartyResponse Json?  // 第三方响应（JSON）
+
+  status        PaymentStatus @default(PENDING)
+
+  paidAt        DateTime?
+
+  remark        String?  @db.Text
+
+  createdAt     DateTime @default(now())
+  updatedAt     DateTime @updatedAt
+
+  @@index([tenantId])
+  @@index([householdId])
+  @@index([billId])
+  @@index([status])
+  @@map("payments")
+}
+
+enum PaymentMethod {
+  WECHAT       // 微信支付
+  ALIPAY       // 支付宝
+  BANK_CARD    // 银行卡
+  CASH         // 现金
+  OTHER        // 其他
+}
+
+enum PaymentStatus {
+  PENDING      // 待支付
+  PROCESSING   // 处理中
+  SUCCESS      // 成功
+  FAILED       // 失败
+  REFUNDED     // 已退款
+  CANCELLED    // 已取消
+}
+
+// 催缴记录
+model PaymentReminder {
+  id            String   @id @default(uuid())
+  tenantId      String
+  billId        String
+  bill          Bill     @relation(fields: [billId], references: [id])
+
+  reminderType  ReminderType
+  reminderMethod ReminderMethod
+
+  recipientName String   @db.VarChar(50)
+  recipientContact String @db.VarChar(100)  // 电话或微信openid
+
+  content       String   @db.Text
+
+  status        ReminderStatus @default(PENDING)
+  sentAt        DateTime?
+
+  errorMessage  String?  @db.Text
+
+  createdAt     DateTime @default(now())
+  updatedAt     DateTime @updatedAt
+
+  @@index([billId])
+  @@index([status])
+  @@map("payment_reminders")
+}
+
+enum ReminderType {
+  FIRST        // 首次提醒
+  SECOND       // 二次提醒
+  FINAL        // 最后提醒
+  OVERDUE      // 逾期提醒
+}
+
+enum ReminderMethod {
+  SMS          // 短信
+  WECHAT       // 微信
+  PHONE        // 电话
+  EMAIL        // 邮件
+}
+
+enum ReminderStatus {
+  PENDING      // 待发送
+  SENT         // 已发送
+  FAILED       // 发送失败
+}
+
+// ==================== 系统配置 ====================
+
+// 系统配置表
+model SystemConfig {
+  id            String   @id @default(uuid())
+  tenantId      String?  // null表示平台级配置
+
+  configKey     String   @db.VarChar(100)
+  configValue   String   @db.Text
+  configType    String   @db.VarChar(50)  // string, number, boolean, json
+
+  description   String?  @db.VarChar(255)
+
+  createdAt     DateTime @default(now())
+  updatedAt     DateTime @updatedAt
+
+  @@unique([tenantId, configKey])
+  @@map("system_configs")
+}
+
+// 操作日志表
+model AuditLog {
+  id            String   @id @default(uuid())
+  tenantId      String?
+
+  userId        String?
+  userName      String   @db.VarChar(50)
+
+  action        String   @db.VarChar(100)  // 操作类型
+  resource      String   @db.VarChar(100)  // 资源类型
+  resourceId    String?  @db.VarChar(50)
+
+  details       Json?    // 详细信息
+
+  ip            String?  @db.VarChar(50)
+  userAgent     String?  @db.VarChar(500)
+
+  createdAt     DateTime @default(now())
+
+  @@index([tenantId])
+  @@index([userId])
+  @@index([createdAt])
+  @@map("audit_logs")
+}

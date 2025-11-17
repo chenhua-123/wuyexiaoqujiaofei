@@ -1,0 +1,124 @@
+version: '3.8'
+
+services:
+  # MySQL数据库
+  mysql:
+    image: mysql:8.0
+    container_name: property-saas-mysql
+    restart: always
+    environment:
+      MYSQL_ROOT_PASSWORD: ${MYSQL_ROOT_PASSWORD:-root123456}
+      MYSQL_DATABASE: property_saas
+      MYSQL_USER: ${MYSQL_USER:-property}
+      MYSQL_PASSWORD: ${MYSQL_PASSWORD:-property123456}
+      TZ: Asia/Shanghai
+    ports:
+      - "${MYSQL_PORT:-3306}:3306"
+    volumes:
+      - mysql_data:/var/lib/mysql
+      - ./scripts/init.sql:/docker-entrypoint-initdb.d/init.sql
+    command: --default-authentication-plugin=mysql_native_password
+    networks:
+      - property-network
+
+  # Redis缓存
+  redis:
+    image: redis:7-alpine
+    container_name: property-saas-redis
+    restart: always
+    ports:
+      - "${REDIS_PORT:-6379}:6379"
+    volumes:
+      - redis_data:/data
+    command: redis-server --appendonly yes --requirepass ${REDIS_PASSWORD:-redis123456}
+    networks:
+      - property-network
+
+  # 后端API服务
+  backend:
+    build:
+      context: ./backend
+      dockerfile: Dockerfile
+    container_name: property-saas-backend
+    restart: always
+    depends_on:
+      - mysql
+      - redis
+    environment:
+      NODE_ENV: production
+      PORT: 3000
+      DATABASE_URL: mysql://${MYSQL_USER:-property}:${MYSQL_PASSWORD:-property123456}@mysql:3306/property_saas
+      REDIS_HOST: redis
+      REDIS_PORT: 6379
+      REDIS_PASSWORD: ${REDIS_PASSWORD:-redis123456}
+      JWT_SECRET: ${JWT_SECRET:-your-super-secret-jwt-key}
+      WECHAT_PAY_APP_ID: ${WECHAT_PAY_APP_ID}
+      WECHAT_PAY_MCH_ID: ${WECHAT_PAY_MCH_ID}
+      WECHAT_PAY_API_V3_KEY: ${WECHAT_PAY_API_V3_KEY}
+      ALIPAY_APP_ID: ${ALIPAY_APP_ID}
+      ALIPAY_PRIVATE_KEY: ${ALIPAY_PRIVATE_KEY}
+    ports:
+      - "${BACKEND_PORT:-3000}:3000"
+    volumes:
+      - ./backend/logs:/app/logs
+      - ./backend/uploads:/app/uploads
+    networks:
+      - property-network
+    command: sh -c "npx prisma migrate deploy && node dist/index.js"
+
+  # 前端（商家端）- 可选
+  frontend:
+    image: nginx:alpine
+    container_name: property-saas-frontend
+    restart: always
+    depends_on:
+      - backend
+    ports:
+      - "${FRONTEND_PORT:-3001}:80"
+    volumes:
+      - ./frontend/dist:/usr/share/nginx/html
+      - ./nginx/frontend.conf:/etc/nginx/conf.d/default.conf
+    networks:
+      - property-network
+
+  # 前端（业主端）- 可选
+  frontend-client:
+    image: nginx:alpine
+    container_name: property-saas-client
+    restart: always
+    depends_on:
+      - backend
+    ports:
+      - "${CLIENT_PORT:-3002}:80"
+    volumes:
+      - ./frontend-client/dist:/usr/share/nginx/html
+      - ./nginx/client.conf:/etc/nginx/conf.d/default.conf
+    networks:
+      - property-network
+
+  # Nginx反向代理
+  nginx:
+    image: nginx:alpine
+    container_name: property-saas-nginx
+    restart: always
+    depends_on:
+      - backend
+      - frontend
+      - frontend-client
+    ports:
+      - "80:80"
+      - "443:443"
+    volumes:
+      - ./nginx/nginx.conf:/etc/nginx/nginx.conf
+      - ./nginx/ssl:/etc/nginx/ssl
+      - ./nginx/logs:/var/log/nginx
+    networks:
+      - property-network
+
+networks:
+  property-network:
+    driver: bridge
+
+volumes:
+  mysql_data:
+  redis_data:

@@ -1,0 +1,15 @@
+import { PrismaClient } from '@prisma/client';
+import { config } from '../config';
+
+// 创建Prisma客户端实例
+const prisma = new PrismaClient({
+  log: config.app.env === 'development' ? ['query', 'error', 'warn'] : ['error'],
+});
+
+// 优雅关闭
+process.on('beforeExit', async () => {
+  await prisma.$disconnect();
+});
+
+export { prisma };
+export default prisma;
